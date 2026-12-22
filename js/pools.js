@@ -165,8 +165,8 @@ export const LICENSES = [
 ];
 
 export const COURT_TYPES = [
-  'Small Claims — Civil','Traffic Infraction','Property Lien Filing','Civil Judgment',
-  'Name Change Petition','Contract Dispute — Civil','Landlord/Tenant — Civil'
+  'Small Claims Case','Traffic Infraction','Property Lien Filing','Civil Judgment',
+  'Name Change Petition','Contract Dispute','Landlord/Tenant'
 ];
 
 export const BIZ_SUFFIX = ['LLC','Inc','Co','Group','Partners','Services','Holdings'];

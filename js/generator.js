@@ -2,7 +2,7 @@
 //
 // Everything is derived from a single integer seed, so the same dataset is
 // rebuilt byte-for-byte on every page load. That is what lets a report URL
-// like #/report/p0412 stay valid across sessions without a server.
+// like #/report/p00412 stay valid across sessions without a server.
 //
 // The people, addresses, employers, schools, plates and case numbers below do
 // not exist. Surnames are drawn from a common-name list, but no record is
@@ -55,8 +55,13 @@ function areaCodeFor(state) {
 }
 
 function makePhone(r, state, kind) {
+  // 555-0100 to 555-0199 is reserved for fiction, so no number here can ring a
+  // real phone. The first draw is unused: skipping it would shift the random
+  // sequence and change every person after this one.
+  r.next();
+  const line = r.int(0, 9999) % 100;
   return {
-    number: `(${areaCodeFor(state)}) ${r.int(200, 989)}-${pad(r.int(0, 9999), 4)}`,
+    number: `(${areaCodeFor(state)}) 555-01${pad(line, 2)}`,
     kind,
     // Line type follows from the kind rather than being drawn independently,
     // so a record never claims to be a mobile served by a landline.
@@ -273,6 +278,8 @@ export function buildPopulation(seed = 20260902, households = 850) {
     if (r.chance(0.45)) phones.push(makePhone(r, state, r.pick(['Landline', 'Mobile', 'Work'])));
     if (r.chance(0.15)) phones.push(makePhone(r, state, 'Previous'));
 
+    // How well backed a person is comes from their sources (see claims.js), not
+    // from a stored score.
     const person = {
       id, householdId,
       first, middle, last, gender,
@@ -295,8 +302,8 @@ export function buildPopulation(seed = 20260902, households = 850) {
       businesses: makeBusinesses(r, last, age),
       relatives: [],
       associates: [],
-      confidence: r.int(62, 98),
-      lastUpdated: `${r.pick(['Feb','Apr','May','Jul','Aug'])} ${r.int(2025, CURRENT_YEAR)}`,
+      // The comma discards one draw, which keeps every later record unchanged.
+      lastUpdated: (r.next(), `${r.pick(['Feb','Apr','May','Jul','Aug'])} ${r.int(2025, CURRENT_YEAR)}`),
       // Which feed established the core identity fields (legal name, DOB).
       identitySrc: r.pick(['voter', 'voter', 'assessor', 'coa']),
       identityObserved: r.int(2020, CURRENT_YEAR)
