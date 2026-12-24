@@ -1,575 +1,203 @@
-// Report view.
-//
-// Every field the generator produces is rendered somewhere in this file, and
-// every one carries its provenance. That is the whole argument of the demo:
-// a people-search report is only as trustworthy as the feeds behind it, so the
-// feeds belong on the page rather than hidden behind a paywall.
+// The report: every claim on the left, every source on the right, and a line
+// between each claim and the source that made it.
 
-import { esc, initials, yearsSpan, confidencePill, srcTag, ICONS } from './ui.js';
-import { SOURCE_BY_ID, SOURCES } from './pools.js';
+import { esc, plural, searchHref } from './ui.js';
+import { claimsOf, isSolid } from './claims.js';
+import { SOURCES, SOURCE_BY_ID } from './pools.js';
 
-// Labels are kept short so all eight tabs fit one desktop row — an overflowing
-// tab bar hid the Sources tab entirely at 1080px.
-const TABS = [
-  ['overview',  'Overview'],
-  ['contact',   'Contact'],
-  ['addresses', 'Addresses'],
-  ['people',    'Relatives'],
-  ['work',      'Work'],
-  ['assets',    'Assets'],
-  ['records',   'Filings'],
-  ['sources',   'Sources']
-];
-
-/* ---------- provenance collection ---------- */
-
-// Walk the record and flatten every field into a provenance row. Also used to
-// drive the per-source rollup, so the two views can never disagree.
-export function provenanceRows(p, byId) {
-  const rows = [];
-  const add = (section, field, value, src, observed) =>
-    rows.push({ section, field, value, src, observed });
-
-  add('Identity', 'Legal name', p.fullName, p.identitySrc, p.identityObserved);
-  add('Identity', 'Date of birth', `${p.birthMonth} ${p.birthYear}`, p.identitySrc, p.identityObserved);
-  for (const a of p.aliases) add('Identity', 'Alternate name', a, 'crawl', p.identityObserved);
-
-  for (const ph of p.phones) add('Contact', `Phone (${ph.kind})`, ph.number, ph.src, ph.observed);
-  for (const em of p.emails) add('Contact', 'Email', em.address, em.src, em.observed);
-  for (const so of p.socials) add('Contact', `Profile (${so.network})`, so.url, so.src, so.observed);
-
-  for (const ad of p.addresses)
-    add('Address', `${ad.type} residence`, `${ad.line1}, ${ad.city}, ${ad.state} ${ad.zip}`, ad.src, ad.observed);
-
-  for (const e of p.employment)
-    add('Employment', e.title, e.employer, e.src, e.observed);
-  for (const e of p.education)
-    add('Education', e.kind, e.school, e.src, e.observed);
-
-  for (const v of p.vehicles)
-    add('Assets', 'Vehicle', `${v.year} ${v.make} ${v.model} · ${v.plate}`, v.src, v.observed);
-  for (const l of p.licenses)
-    add('Licenses', l.name, l.status, l.src, l.observed);
-  for (const b of p.businesses)
-    add('Business', b.role, b.name, b.src, b.observed);
-  for (const c of p.courtRecords)
-    add('Court', c.type, `${c.caseNumber} (${c.disposition})`, c.src, c.observed);
-
-  const nameOf = id => (byId && byId.get(id)) ? byId.get(id).displayName : id;
-  for (const rel of p.relatives)
-    add('Relations', rel.relation, nameOf(rel.id), rel.src, p.identityObserved);
-  for (const as of p.associates)
-    add('Relations', as.basis, nameOf(as.id), as.src, p.identityObserved);
-
-  return rows;
-}
-
-function sourceRollup(p, byId) {
-  const rows = provenanceRows(p, byId);
-  const map = new Map();
-  for (const r of rows) {
-    if (!r.src) continue;
-    if (!map.has(r.src)) map.set(r.src, { id: r.src, fields: 0, latest: 0, sections: new Set() });
-    const e = map.get(r.src);
-    e.fields++;
-    e.latest = Math.max(e.latest, r.observed || 0);
-    e.sections.add(r.section);
-  }
-  return [...map.values()]
-    .map(e => ({ ...e, meta: SOURCE_BY_ID[e.id] }))
-    .filter(e => e.meta)
-    .sort((a, b) => b.fields - a.fields);
-}
-
-/* ---------- per-tab bodies ---------- */
-
-function overview(p, byId) {
-  const current = p.addresses[0];
-  const rel = p.relatives.slice(0, 4).map(r => byId.get(r.id)).filter(Boolean);
-  const feeds = sourceRollup(p, byId);
-  const totalFields = provenanceRows(p, byId).length;
-
-  return `
-  <div class="panel">
-    <div class="panel-head"><h2>Identity summary</h2>${confidencePill(p.confidence)}</div>
-    <div class="panel-body">
-      <dl class="kv">
-        <dt>Full name</dt><dd>${esc(p.fullName)} ${srcTag(p.identitySrc, p.identityObserved)}</dd>
-        <dt>Goes by</dt><dd>${esc(p.displayName)}</dd>
-        <dt>Age</dt><dd>${p.age} <span style="color:var(--text-3)">(born ${esc(p.birthMonth)} ${p.birthYear})</span></dd>
-        <dt>Listed gender</dt><dd>${p.gender === 'M' ? 'M' : 'F'} <span style="color:var(--text-3)">— as recorded by the source feed</span></dd>
-        <dt>Current city</dt><dd>${esc(p.city)}, ${esc(p.state)}</dd>
-        <dt>Also known as</dt><dd>${p.aliases.length
-            ? p.aliases.map(a => `<span class="chip">${esc(a)}</span>`).join(' ')
-            : '<span style="color:var(--text-3)">No alternate names on file</span>'}</dd>
-        <dt>Record last updated</dt><dd>${esc(p.lastUpdated)}</dd>
-        <dt>Record ID</dt><dd class="mono">${esc(p.id)}</dd>
-        <dt>Corroborating feeds</dt><dd>${feeds.length} source${feeds.length === 1 ? '' : 's'}
-          across ${totalFields} field${totalFields === 1 ? '' : 's'} —
-          <a href="#/report/${p.id}?tab=sources">see provenance</a></dd>
-      </dl>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>What this report contains</h2>
-      <span class="pill">Everything below is included</span></div>
-    <div class="panel-body">
-      <div class="rows">
-        ${[
-          ['Phone numbers', p.phones.length, 'contact'],
-          ['Email addresses', p.emails.length, 'contact'],
-          ['Online profiles', p.socials.length, 'contact'],
-          ['Address history', p.addresses.length, 'addresses'],
-          ['Relatives', p.relatives.length, 'people'],
-          ['Possible associates', p.associates.length, 'people'],
-          ['Employment entries', p.employment.length, 'work'],
-          ['Education entries', p.education.length, 'work'],
-          ['Vehicles', p.vehicles.length, 'assets'],
-          ['Professional licenses', p.licenses.length, 'assets'],
-          ['Business registrations', p.businesses.length, 'assets'],
-          ['Civil filings', p.courtRecords.length, 'records']
-        ].map(([label, n, tab]) => `
-          <div class="row">
-            <div><div class="primary">${n > 0
-              ? `<a href="#/report/${p.id}?tab=${tab}">${label}</a>` : label}</div></div>
-            <div class="aside">${n === 0 ? 'None found' : `${n} record${n === 1 ? '' : 's'}`}</div>
-          </div>`).join('')}
-      </div>
-    </div>
-  </div>
-
-  ${current ? `
-  <div class="panel">
-    <div class="panel-head"><h2>Most recent address</h2><span class="pill">${esc(current.type)}</span></div>
-    <div class="panel-body">
-      <div class="row" style="border:none">
-        <div>
-          <div class="primary">${esc(current.line1)}</div>
-          <div class="secondary">${esc(current.city)}, ${esc(current.state)} ${esc(current.zip)}
-            ${srcTag(current.src, current.observed)}</div>
-        </div>
-        <div class="aside">${yearsSpan(current.fromYear, current.toYear)}</div>
-      </div>
-    </div>
-  </div>` : ''}
-
-  ${rel.length ? `
-  <div class="panel">
-    <div class="panel-head"><h2>Closest relatives</h2>
-      <a href="#/report/${p.id}?tab=people" style="margin-left:auto;font-size:13.5px">View all</a></div>
-    <div class="panel-body">
-      <div class="people-grid">
-        ${rel.map((q, i) => personChip(q, p.relatives[i].relation)).join('')}
-      </div>
-    </div>
-  </div>` : ''}`;
-}
-
-function personChip(q, sub) {
-  return `
-  <a class="person-chip" href="#/report/${q.id}">
-    <span class="avatar">${initials(q)}</span>
-    <span>
-      <span class="nm">${esc(q.displayName)}</span><br>
-      <span class="rel">${esc(sub)} · ${esc(q.city)}, ${esc(q.state)} · ${q.age}</span>
-    </span>
-  </a>`;
-}
-
-const emptyLine = msg => `<p style="color:var(--text-3);padding:12px 0">${msg}</p>`;
-
-function contact(p) {
-  return `
-  <div class="panel">
-    <div class="panel-head"><h2>Phone numbers</h2><span class="pill">${p.phones.length}</span></div>
-    <div class="panel-body">${p.phones.length ? `<div class="rows">
-      ${p.phones.map(ph => `
-        <div class="row">
-          <div>
-            <div class="primary mono" style="font-size:14.5px">${esc(ph.number)}</div>
-            <div class="secondary">${esc(ph.kind)} · ${esc(ph.lineType)}
-              ${srcTag(ph.src, ph.observed)}</div>
-          </div>
-          <div class="aside">Last seen ${esc(ph.lastSeen)}</div>
-        </div>`).join('')}
-    </div>` : emptyLine('No phone numbers found.')}</div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Email addresses</h2><span class="pill">${p.emails.length}</span></div>
-    <div class="panel-body">${p.emails.length ? `<div class="rows">
-      ${p.emails.map(em => `
-        <div class="row">
-          <div>
-            <div class="primary mono" style="font-size:14px">${esc(em.address)}</div>
-            <div class="secondary">${srcTag(em.src, em.observed)}</div>
-          </div>
-          <div class="aside">${esc(em.status)}</div>
-        </div>`).join('')}
-    </div>` : emptyLine('No email addresses found.')}</div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Possible online profiles</h2><span class="pill">${p.socials.length}</span></div>
-    <div class="panel-body">
-      ${p.socials.length ? `<div class="rows">
-        ${p.socials.map(s => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(s.network)}</div>
-              <div class="secondary mono">${esc(s.url)}</div>
-              <div class="secondary">${srcTag(s.src, s.observed)}</div>
-            </div>
-            <div class="aside">Active ${esc(s.lastActive)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No profiles matched.')}
-    </div>
-  </div>`;
-}
-
-function addresses(p) {
-  return `
-  <div class="panel">
-    <div class="panel-head"><h2>Address history</h2><span class="pill">${p.addresses.length} on file</span></div>
-    <div class="panel-body"><div class="rows">
-      ${p.addresses.map((a, i) => `
-        <div class="row">
-          <div>
-            <div class="primary">${esc(a.line1)}${i === 0
-              ? ' <span class="pill ok" style="margin-left:6px">Current</span>' : ''}</div>
-            <div class="secondary">${esc(a.city)}, ${esc(a.state)} ${esc(a.zip)} · ${esc(a.type)}
-              ${srcTag(a.src, a.observed)}</div>
-          </div>
-          <div class="aside">${yearsSpan(a.fromYear, a.toYear)}</div>
-        </div>`).join('')}
-    </div></div>
-  </div>`;
-}
-
-function people(p, byId) {
-  const block = (title, list, keyName, note) => `
-    <div class="panel">
-      <div class="panel-head"><h2>${title}</h2><span class="pill">${list.length}</span></div>
-      <div class="panel-body">
-        ${note ? `<p class="panel-note">${note}</p>` : ''}
-        ${list.length ? `<div class="rows">
-          ${list.map(x => {
-            const q = byId.get(x.id);
-            if (!q) return '';
-            return `<div class="row">
-              <div style="display:flex;gap:11px;align-items:center">
-                <a class="person-chip" href="#/report/${q.id}" style="border:none;padding:0">
-                  <span class="avatar">${initials(q)}</span>
-                  <span>
-                    <span class="nm">${esc(q.displayName)}</span><br>
-                    <span class="rel">${esc(x[keyName])} · ${esc(q.city)}, ${esc(q.state)} · age ${q.age}</span>
-                  </span>
-                </a>
-              </div>
-              <div class="aside">${srcTag(x.src)}</div>
-            </div>`;
-          }).join('')}
-        </div>` : emptyLine('None found.')}
-      </div>
-    </div>`;
-  return block('Relatives', p.relatives, 'relation',
-      'Family links are inferred from household composition and archive records, not asserted by the people themselves.') +
-    block('Possible associates', p.associates, 'basis',
-      'Associates are weak links — a shared address or phone record over time. Treat them as leads, not facts.');
-}
-
-function work(p) {
-  return `
-  <div class="panel">
-    <div class="panel-head"><h2>Employment</h2><span class="pill">${p.employment.length}</span></div>
-    <div class="panel-body">
-      ${p.employment.length ? `<div class="rows">
-        ${p.employment.map(e => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(e.title)}</div>
-              <div class="secondary">${esc(e.employer)} ${srcTag(e.src, e.observed)}</div>
-            </div>
-            <div class="aside">${yearsSpan(e.fromYear, e.toYear)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No employment records found.')}
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Education</h2><span class="pill">${p.education.length}</span></div>
-    <div class="panel-body">
-      ${p.education.length ? `<div class="rows">
-        ${p.education.map(e => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(e.school)}</div>
-              <div class="secondary">${esc(e.kind)} ${srcTag(e.src, e.observed)}</div>
-            </div>
-            <div class="aside">Class of ${e.gradYear}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No education records found.')}
-    </div>
-  </div>`;
-}
-
-function assets(p) {
-  return `
-  <div class="panel">
-    <div class="panel-head"><h2>Vehicles</h2><span class="pill">${p.vehicles.length}</span></div>
-    <div class="panel-body">
-      ${p.vehicles.length ? `<div class="rows">
-        ${p.vehicles.map(v => `
-          <div class="row">
-            <div>
-              <div class="primary">${v.year} ${esc(v.make)} ${esc(v.model)}</div>
-              <div class="secondary">${esc(v.color)} ${srcTag(v.src, v.observed)}</div>
-            </div>
-            <div class="aside mono">${esc(v.plate)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No vehicles found.')}
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Professional licenses</h2><span class="pill">${p.licenses.length}</span></div>
-    <div class="panel-body">
-      ${p.licenses.length ? `<div class="rows">
-        ${p.licenses.map(l => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(l.name)}</div>
-              <div class="secondary">Issued ${l.issuedYear} ${srcTag(l.src, l.observed)}</div>
-            </div>
-            <div class="aside">${esc(l.status)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No licenses found.')}
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Business registrations</h2><span class="pill">${p.businesses.length}</span></div>
-    <div class="panel-body">
-      ${p.businesses.length ? `<div class="rows">
-        ${p.businesses.map(b => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(b.name)}</div>
-              <div class="secondary">${esc(b.role)} · filed ${b.filedYear} ${srcTag(b.src, b.observed)}</div>
-            </div>
-            <div class="aside">${esc(b.status)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No business filings found.')}
-    </div>
-  </div>`;
-}
-
-function records(p) {
-  return `
-  <div class="notice">
-    <strong>Scope note.</strong> This demo generates civil and administrative
-    filings only — small claims, liens, traffic, name changes. It deliberately
-    does not invent criminal history, which is the part of a real people-search
-    product that does the most damage when it is wrong or mismatched.
-  </div>
-  <div class="panel">
-    <div class="panel-head"><h2>Civil &amp; administrative filings</h2>
-      <span class="pill">${p.courtRecords.length}</span></div>
-    <div class="panel-body">
-      ${p.courtRecords.length ? `<div class="rows">
-        ${p.courtRecords.map(c => `
-          <div class="row">
-            <div>
-              <div class="primary">${esc(c.type)}</div>
-              <div class="secondary mono">Case ${esc(c.caseNumber)} · filed ${c.filedYear}</div>
-              <div class="secondary">${srcTag(c.src, c.observed)}</div>
-            </div>
-            <div class="aside">${esc(c.disposition)}</div>
-          </div>`).join('')}
-      </div>` : emptyLine('No filings found.')}
-    </div>
-  </div>`;
-}
-
-/* ---------- sources tab ---------- */
-
-const RELIABILITY_CLASS = { High: 'ok', Medium: '', Low: 'mid' };
-
-function sources(p, byId) {
-  const feeds = sourceRollup(p, byId);
-  const rows = provenanceRows(p, byId);
-  const unused = SOURCES.filter(s => !feeds.some(f => f.id === s.id));
-
-  // Group the flat provenance list by section for readability.
-  const bySection = new Map();
-  for (const r of rows) {
-    if (!bySection.has(r.section)) bySection.set(r.section, []);
-    bySection.get(r.section).push(r);
-  }
-
-  return `
-  <div class="notice">
-    <strong>These feeds are fictional too.</strong> A real product in this
-    category buys or scrapes from county recorders, credit header files,
-    marketing panels and court aggregators. Traceline names invented equivalents
-    so the <em>shape</em> of provenance is visible — which feed asserted a field,
-    how often it refreshes, and how much weight it deserves.
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Feeds contributing to this record</h2>
-      <span class="pill">${feeds.length} of ${SOURCES.length}</span></div>
-    <div class="panel-body">
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Source</th><th>Category</th><th>Refresh</th>
-              <th>Reliability</th><th class="num">Fields</th><th>Contributes to</th><th class="num">Latest</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${feeds.map(f => `
-              <tr>
-                <td><strong>${esc(f.meta.name)}</strong></td>
-                <td>${esc(f.meta.kind)}</td>
-                <td>${esc(f.meta.cadence)}</td>
-                <td><span class="pill ${RELIABILITY_CLASS[f.meta.reliability]}">${esc(f.meta.reliability)}</span></td>
-                <td class="num">${f.fields}</td>
-                <td>${[...f.sections].map(x => `<span class="chip sm">${esc(x)}</span>`).join(' ')}</td>
-                <td class="num">${f.latest || '—'}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Field-level provenance</h2>
-      <span class="pill">${rows.length} fields</span></div>
-    <div class="panel-body">
-      <p class="panel-note">
-        Every value in this report, and the feed that asserted it. A field
-        supported by one low-reliability source is exactly the kind of claim that
-        attaches the wrong history to the wrong person.
-      </p>
-      ${[...bySection.entries()].map(([section, list]) => `
-        <h3 class="subhead">${esc(section)} <span class="count">${list.length}</span></h3>
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead><tr><th>Field</th><th>Value</th><th>Source</th><th class="num">Observed</th></tr></thead>
-            <tbody>
-              ${list.map(r => {
-                const m = SOURCE_BY_ID[r.src];
-                return `<tr>
-                  <td>${esc(r.field)}</td>
-                  <td class="wrap-cell">${esc(r.value)}</td>
-                  <td>${m ? `${esc(m.name)} <span class="pill ${RELIABILITY_CLASS[m.reliability]}">${esc(m.reliability)}</span>`
-                          : '<span style="color:var(--text-3)">Unattributed</span>'}</td>
-                  <td class="num">${r.observed || '—'}</td>
-                </tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>`).join('')}
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Feeds with no data on this person</h2>
-      <span class="pill">${unused.length}</span></div>
-    <div class="panel-body">
-      <p class="panel-note">
-        A gap is information too. These feeds were consulted and returned nothing
-        — which is different from the person not appearing in them at all.
-      </p>
-      <div class="chips">
-        ${unused.length ? unused.map(s => `<span class="chip">${esc(s.name)}</span>`).join('')
-                        : '<span style="color:var(--text-3)">Every feed contributed something.</span>'}
-      </div>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head"><h2>Internal join keys</h2></div>
-    <div class="panel-body">
-      <p class="panel-note">
-        Normally hidden. Shown here because the join is the part that decides
-        whether this report describes one person or accidentally merges two.
-      </p>
-      <dl class="kv">
-        <dt>Record ID</dt><dd class="mono">${esc(p.id)}</dd>
-        <dt>Household cluster</dt><dd class="mono">${esc(p.householdId)}</dd>
-        <dt>Region bucket</dt><dd class="mono">${esc(p.region)}</dd>
-        <dt>Match confidence</dt><dd>${confidencePill(p.confidence)}</dd>
-        <dt>Distinct feeds</dt><dd>${feeds.length}</dd>
-        <dt>Total asserted fields</dt><dd>${rows.length}</dd>
-      </dl>
-    </div>
-  </div>`;
-}
-
-/* ---------- shell ---------- */
-
-const BODIES = { overview, contact, addresses, people, work, assets, records, sources };
-
-const COUNTS = {
-  contact: p => p.phones.length + p.emails.length + p.socials.length,
-  addresses: p => p.addresses.length,
-  people: p => p.relatives.length + p.associates.length,
-  work: p => p.employment.length + p.education.length,
-  assets: p => p.vehicles.length + p.licenses.length + p.businesses.length,
-  records: p => p.courtRecords.length,
-  sources: p => sourceRollup(p).length   // count is feed-only, byId not needed
+const STRENGTH = { High: 'Strong', Medium: 'Fair', Low: 'Weak' };
+const REFRESHED = { Continuous: 'all the time', Weekly: 'weekly', Monthly: 'monthly',
+                    Quarterly: 'quarterly', Annual: 'yearly' };
+const ADVICE = {
+  High: 'That is as solid as this gets.',
+  Medium: 'Worth a second source.',
+  Low: 'Nothing else backs it up, so don’t lean on it.'
 };
+const SVG = 'http://www.w3.org/2000/svg';
 
-export function renderReport(p, byId, tab = 'overview') {
-  if (!BODIES[tab]) tab = 'overview';
-  const body = BODIES[tab](p, byId);
+export function reportView(p, byId, { sameName, back }) {
+  const claims = claimsOf(p, byId);
+  // Sources in the order their claims appear, which keeps the lines from tangling.
+  const sources = [...new Set(claims.map(c => c.src))].map(id => SOURCE_BY_ID[id]);
+  const silent = SOURCES.filter(s => !sources.includes(s));
+  const solid = claims.filter(isSolid).length;
+
+  let group = '';
+  const row = (c, i) => {
+    const first = c.group !== group;
+    group = c.group;
+    const name = `<span class="group">${first ? esc(c.group) : ''}</span>`;
+    // A relative's name opens their report. The rest of the row traces the claim.
+    return `
+    <li class="claim ${STRENGTH[c.source.reliability].toLowerCase()}${first ? ' first' : ''}" data-i="${i}">
+      ${c.personId ? `
+        <div class="row">${name}<a href="#/report/${c.personId}">${esc(c.value)}</a>
+          <button type="button" data-claim="${i}" aria-pressed="false" aria-label="Trace: ${esc(c.value)}, ${esc(c.label)}"><span class="label">${esc(c.label)}</span></button></div>`
+      : `<button type="button" class="row" data-claim="${i}" aria-pressed="false">${name}
+          <span class="value">${esc(c.value)}</span><span class="label">${esc(c.label)}</span></button>`}
+      <div class="inline-answer" hidden></div>
+    </li>`;
+  };
 
   return `
-  <div class="report-header">
-    <div class="wrap">
-      <div class="report-id">
-        <div class="avatar-lg">${initials(p)}</div>
-        <div>
-          <h1>${esc(p.fullName)}</h1>
-          <div class="sub">${p.age} years old · ${esc(p.city)}, ${esc(p.state)}</div>
-          <div class="report-badges">
-            <span class="pill mid">Invented person</span>
-            ${confidencePill(p.confidence)}
-            <span class="pill">Updated ${esc(p.lastUpdated)}</span>
-            <span class="pill ok">Full report</span>
-          </div>
-        </div>
-      </div>
-      <div class="tabs-wrap"><div class="tabs" role="tablist">
-        ${TABS.map(([id, label]) => {
-          const c = COUNTS[id] ? COUNTS[id](p) : null;
-          return `<button class="tab" role="tab" data-tab="${id}"
-            aria-selected="${id === tab}">${label}${
-            c ? `<span class="count">${c}</span>` : ''}</button>`;
-        }).join('')}
-      </div></div>
+  <article class="wrap report" data-id="${p.id}">
+    <a class="back" href="${esc(back.href)}">${esc(back.label)}</a>
+    <h1 tabindex="-1">${esc(p.fullName)}, <span>who does not exist</span></h1>
+    <p class="who">${p.age}, ${esc(p.city)}, ${esc(p.state)}. ${plural(claims.length, 'claim')} from ${plural(sources.length, 'made-up source')}, and ${solid} of the claims ${solid === 1 ? 'is' : 'are'} solid.</p>
+
+    <div class="answer" id="answer" role="status"></div>
+
+    <div class="trace">
+      <ul class="claims" aria-label="Claims">${claims.map(row).join('')}</ul>
+      <svg class="lines" aria-hidden="true"><g class="all"></g><g class="on"></g></svg>
+      <ul class="sources" aria-label="Sources">
+        ${sources.map(s => `
+        <li><button type="button" data-source="${s.id}" aria-pressed="false">
+          <span class="value">${esc(s.name)}</span>
+          <span class="dim">${STRENGTH[s.reliability]}, refreshed ${REFRESHED[s.cadence]}</span>
+        </button></li>`).join('')}
+      </ul>
     </div>
-  </div>
-  <div class="report-body">
-    <div class="wrap">
-      <div class="notice">
-        <strong>${esc(p.fullName)} is not a real person.</strong> This entire
-        report — the addresses, the phone numbers, the relatives, the employers,
-        the court filings and the sources that supposedly asserted them — was
-        generated by a seeded random number generator when this page loaded. It
-        was not looked up anywhere. Any resemblance to a living person sharing
-        this name is coincidence, and nothing here describes them.
-      </div>
-      ${body}
-      <p style="color:var(--text-3);font-size:13px;margin-top:22px">
-        Record <span class="mono">${esc(p.id)}</span> — generated from seed data,
-        not retrieved from any source. This describes no living person.
-      </p>
+
+    <ul class="key" aria-label="What the lines mean">
+      ${['High', 'Medium', 'Low'].map(r =>
+        `<li><svg width="44" height="4" aria-hidden="true"><path class="${STRENGTH[r].toLowerCase()}" d="M0 2H44"/></svg>${STRENGTH[r]} source</li>`).join('')}
+    </ul>
+
+    <div class="notes">
+      <section>
+        <h2>Who had nothing to say</h2>
+        <p>${silent.length ? `${esc(silent.map(s => s.name).join(', '))}. A gap here means the source was checked and came back empty.` : 'Every source had something.'}</p>
+      </section>
+      <section>
+        <h2>How the records were joined</h2>
+        <p>Record ${esc(p.id)}, household ${esc(p.householdId)}, region ${esc(p.region)}, last updated ${esc(p.lastUpdated)}. Real sites hide this step. It decides whether a report is about one person or two people mixed together.</p>
+        ${sameName > 1 ? `<p><a href="${esc(searchHref(p.displayName))}">${sameName - 1 === 1 ? 'One other person' : `${sameName - 1} other people`} here ${sameName - 1 === 1 ? 'is' : 'are'} called ${esc(p.displayName)}</a></p>` : ''}
+      </section>
+      <section>
+        <h2>About this person</h2>
+        <p>${esc(p.fullName)} was made up by a random number generator when this page loaded. If you know someone real with this name, none of this describes them. No criminal records are ever invented.</p>
+      </section>
     </div>
-  </div>`;
+  </article>`;
+}
+
+/**
+ * Wires up a rendered report. `start` is { claim } or { source } from the URL,
+ * and `onPick` is told about each change so the URL can follow. Returns a
+ * function that stops listening.
+ */
+export function mountReport(root, p, byId, start, onPick) {
+  const claims = claimsOf(p, byId);
+  const trace = root.querySelector('.trace');
+  const svg = root.querySelector('.lines');
+  const answer = root.querySelector('#answer');
+  const li = i => root.querySelector(`.claim[data-i="${i}"]`);
+  const sourceBtn = id => root.querySelector(`[data-source="${id}"]`);
+  let pick = null;
+
+  const isOn = c => !!pick && (pick.source ? c.src === pick.source : claims[pick.claim] === c);
+
+  // The bar at the top names the claim, because its row may be scrolled away.
+  function answerHtml(inBar) {
+    if (!pick) return '<p>Pick a claim to see who made it, or a source to see all it said.</p>';
+    if (pick.source) {
+      const s = SOURCE_BY_ID[pick.source];
+      const n = claims.filter(isOn).length;
+      const advice = { High: 'It is a strong source.', Medium: 'It is a fair source.',
+                       Low: `It is a weak source, so check ${n === 1 ? 'it' : 'each one'}.` }[s.reliability];
+      return `<p><b>${esc(s.name)}</b> made ${n} of the ${claims.length} claims here. ${advice}</p>`;
+    }
+    const c = claims[pick.claim];
+    const n = claims.filter(x => x.src === c.src).length;
+    const next = [
+      c.personId ? `<a href="#/report/${c.personId}">Open ${esc(byId.get(c.personId).displayName)}</a>` : '',
+      n > 1 ? `<button type="button" class="link" data-source="${c.src}">See all ${n} from this source</button>` : ''
+    ].join('');
+    const said = inBar
+      ? `${esc(c.value)}: only <b>${esc(c.source.name)}</b> says so, last seen in ${c.year}.`
+      : `Only <b>${esc(c.source.name)}</b> says so, last seen in ${c.year}.`;
+    return `<p>${said} ${ADVICE[c.source.reliability]}${
+      c.detail ? ` <span class="dim">${esc(c.detail)}</span>` : ''}</p>${next ? `<div class="next">${next}</div>` : ''}`;
+  }
+
+  // Positions are measured, not assumed, so rows can wrap and fonts can load.
+  function curve(c, i, box) {
+    const a = li(i).querySelector('.row').getBoundingClientRect();
+    const b = sourceBtn(c.src).getBoundingClientRect();
+    const y1 = a.top + a.height / 2 - box.top, y2 = b.top + b.height / 2 - box.top, w = box.width;
+    return `M0 ${y1.toFixed(1)}C${w / 2} ${y1.toFixed(1)} ${w / 2} ${y2.toFixed(1)} ${w} ${y2.toFixed(1)}`;
+  }
+
+  function paths(group, list, cls) {
+    group.replaceChildren(...list.map(({ d, c }) => {
+      const el = document.createElementNS(SVG, 'path');
+      el.setAttribute('d', d);
+      el.setAttribute('class', cls || STRENGTH[c.source.reliability].toLowerCase());
+      if (cls) el.setAttribute('pathLength', '1');
+      return el;
+    }));
+  }
+
+  function draw(animate) {
+    const box = svg.getBoundingClientRect();
+    if (!box.width) return;               // phone layout: answers open in place
+    const all = claims.map((c, i) => ({ c, d: curve(c, i, box) }));
+    paths(svg.querySelector('.all'), all);
+    paths(svg.querySelector('.on'), all.filter(x => isOn(x.c)), animate ? 'draw' : 'still');
+  }
+
+  function set(next, animate = true) {
+    pick = next;
+    answer.innerHTML = answerHtml(true);
+    claims.forEach((c, i) => {
+      const el = li(i), on = isOn(c);
+      el.classList.toggle('is-on', on);
+      el.querySelector('[data-claim]').setAttribute('aria-pressed', on);
+      const inline = el.querySelector('.inline-answer');
+      const open = on && !pick.source;
+      inline.hidden = !open;
+      inline.innerHTML = open ? answerHtml(false) : '';
+    });
+    const src = pick && (pick.source || claims[pick.claim].src);
+    root.querySelectorAll('.sources [data-source]').forEach(b => {
+      b.classList.toggle('is-on', b.dataset.source === src);
+      b.setAttribute('aria-pressed', !!pick && b.dataset.source === pick.source);
+    });
+    draw(animate);
+  }
+
+  // Pressing the same thing again takes it back.
+  const toggle = next => {
+    const same = pick && pick.claim === next.claim && pick.source === next.source;
+    set(same ? null : next);
+    onPick(pick);
+  };
+
+  const onClick = e => {
+    const s = e.target.closest('[data-source]');
+    const c = e.target.closest('[data-claim]');
+    if (s) toggle({ source: s.dataset.source });
+    else if (c) toggle({ claim: Number(c.dataset.claim) });
+  };
+  const onKey = e => {
+    if (e.key === 'Escape' && pick) { set(null); onPick(null); }
+  };
+  root.addEventListener('click', onClick);
+  document.addEventListener('keydown', onKey);
+  const ro = new ResizeObserver(() => draw(false));
+  ro.observe(trace);
+
+  // Open on a weak claim: seeing how little is behind it is the point.
+  const weak = claims.findIndex(c => c.source.reliability === 'Low' && c.group === 'Work');
+  const anyWeak = claims.findIndex(c => c.source.reliability === 'Low');
+  const valid = start.source ? claims.some(c => c.src === start.source)
+    : Number.isInteger(start.claim) && !!claims[start.claim];
+  set(valid ? start : { claim: Math.max(0, weak >= 0 ? weak : anyWeak) }, false);
+
+  return () => {
+    ro.disconnect();
+    root.removeEventListener('click', onClick);
+    document.removeEventListener('keydown', onKey);
+  };
 }

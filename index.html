@@ -7,20 +7,35 @@
   <meta name="description" content="A demonstration of the people-search genre. Every person, address and record is invented in the browser by a random number generator. No real data, no lookups, no network calls.">
   <meta name="robots" content="noindex, nofollow">
   <link rel="stylesheet" href="css/styles.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'><circle cx='11.5' cy='11.5' r='5.2' fill='none' stroke='%231f5fbf' stroke-width='2'/><path d='M15.4 15.4L20 20' stroke='%231f5fbf' stroke-width='2' stroke-linecap='round'/></svg>">
+  <link rel="preload" href="fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M3 7h14a9 9 0 010 18H9' fill='none' stroke='%23C8330D' stroke-width='5' stroke-linecap='round'/></svg>">
 </head>
 <body>
   <div id="chrome"></div>
   <main id="app"></main>
   <div id="foot"></div>
+  <!-- Shown when the app cannot start at all, so it must not need the app. -->
+  <div id="stuck" class="wrap page" hidden>
+    <h1>Traceline didn’t start</h1>
+    <p class="lead" id="stuckWhy">Part of the page didn’t arrive, most likely because the connection dropped. Nothing is lost, so reloading is safe.</p>
+    <div class="btns"><button type="button" class="btn solid" onclick="location.reload()">Reload</button></div>
+  </div>
   <noscript>
-    <div class="wrap" style="padding:40px 20px">
-      <h1>JavaScript required</h1>
-      <p>Traceline is a demonstration site whose people are all invented. It
-         builds its entire fictional dataset in the browser, so it needs
-         JavaScript enabled.</p>
+    <div class="wrap page">
+      <h1>Traceline needs JavaScript</h1>
+      <p class="lead">It invents all of its people inside your browser, so it can’t show anyone until JavaScript is turned on. Turn it on for this site, then reload.</p>
     </div>
   </noscript>
-  <script type="module" src="js/app.js"></script>
+  <script>
+    function stuck() {
+      if (window.traceline) return;
+      if (location.protocol === 'file:')
+        document.getElementById('stuckWhy').textContent = 'It was opened as a file, and browsers block that. Run "python3 -m http.server 8000" in this folder, then open http://localhost:8000.';
+      document.getElementById('app').hidden = true;
+      document.getElementById('stuck').hidden = false;
+    }
+    window.addEventListener('error', stuck);
+  </script>
+  <script type="module" src="js/app.js" onerror="stuck()"></script>
 </body>
 </html>
